@@ -156,6 +156,18 @@ tfsort [flags] [files...]
 - `-d, --dry-run`:
   - Previews the changes by printing the sorted content to stdout.
   - No files will be modified when this flag is used.
+- `--locals-depth <n>`:
+  - How many levels of a `locals` block are sorted. Default `1`: only its direct attributes.
+  - `2` also sorts the entries of each multi-line map assigned there, `3` the maps inside those entries, and so on. `0` sorts all levels.
+  - Comments follow the same rule as for `locals` attributes: a comment starts a section, and entries are sorted within it.
+  - `for` expressions, lists, single-line maps and maps with a non-literal key such as `(local.name) = ...` are left as they are.
+  - Example: `tfsort --locals-depth 2 locals.tf`
+- `--sort-attributes <block types>`:
+  - Comma-separated block types (for example `resource,data,module`) whose attributes are sorted by name. Default: none.
+  - Nested blocks such as `lifecycle` keep their position. Attributes are sorted only between two nested blocks, and inside each nested block.
+  - The order is plain alphabetical: `count`, `for_each` and `depends_on` get no special position.
+  - Not available for `locals` and `terraform` blocks, which are always sorted.
+  - Example: `tfsort --sort-attributes resource,module main.tf`
 - `-h, --help`:
   - Displays a comprehensive help message, listing available commands, arguments, and flags with their descriptions.
 - `-v, --version`:

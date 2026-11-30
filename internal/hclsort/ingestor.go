@@ -18,6 +18,9 @@ func NewIngestor() *Ingestor {
 			"variable": true,
 			"output":   true,
 		},
+		Options: SortOptions{
+			LocalsDepth: 1,
+		},
 	}
 }
 
@@ -52,7 +55,7 @@ func (i *Ingestor) Parse(
 		return err
 	}
 
-	processedFile := ProcessAndSortBlocks(hclFile, i.AllowedBlocks)
+	processedFile := ProcessAndSortBlocks(hclFile, i.AllowedBlocks, i.Options)
 
 	formattedBytes := FormatHCLBytes(processedFile)
 
