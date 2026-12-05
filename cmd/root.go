@@ -16,8 +16,10 @@ import (
 // Execute is the entry point for the CLI.
 func Execute(version, commit, date string) {
 	var (
-		outputPath string
-		dryRun     bool
+		outputPath     string
+		dryRun         bool
+		localsDepth    int
+		sortAttributes []string
 	)
 
 	rootCmd := &cobra.Command{
@@ -29,7 +31,23 @@ func Execute(version, commit, date string) {
 				return cmd.Help()
 			}
 
+			if localsDepth < 0 {
+				return errors.New("--locals-depth must not be negative")
+			}
+
 			ingestor := hclsort.NewIngestor()
+			ingestor.Options.LocalsDepth = localsDepth
+			ingestor.Options.AttributeBlocks = make(map[string]bool, len(sortAttributes))
+			for _, blockType := range sortAttributes {
+				blockType = strings.TrimSpace(blockType)
+				if blockType == "locals" || blockType == "terraform" {
+					return fmt.Errorf(
+						"--sort-attributes does not apply to %s blocks, which are always sorted",
+						blockType,
+					)
+				}
+				ingestor.Options.AttributeBlocks[blockType] = true
+			}
 			paths, err := argsToPaths(args)
 			if err != nil {
 				return err
@@ -73,6 +91,20 @@ func Execute(version, commit, date string) {
 		"dry-run",
 		"d", false,
 		"preview the changes without altering the original file(s).",
+	)
+	rootCmd.PersistentFlags().IntVar(
+		&localsDepth,
+		"locals-depth",
+		1,
+		"how many levels of a locals block to sort: 1 for its attributes only, "+
+			"2 to include the entries of maps assigned there, and so on; 0 for all levels.",
+	)
+	rootCmd.PersistentFlags().StringSliceVar(
+		&sortAttributes,
+		"sort-attributes",
+		nil,
+		"comma-separated block types (e.g. resource,data,module) whose attributes are sorted by name; "+
+			"nested blocks keep their position.",
 	)
 
 	if err := rootCmd.Execute(); err != nil {

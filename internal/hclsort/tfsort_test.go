@@ -329,7 +329,7 @@ func TestParse(t *testing.T) {
 			t.Fatalf("Failed to parse synthetic HCL input: %v", err)
 		}
 		expected := strings.TrimSpace(string(hclsort.FormatHCLBytes(
-			hclsort.ProcessAndSortBlocks(parsed, ingestor.AllowedBlocks),
+			hclsort.ProcessAndSortBlocks(parsed, ingestor.AllowedBlocks, ingestor.Options),
 		))) + "\n"
 
 		var parseErr error
@@ -549,7 +549,7 @@ terraform {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{})
+	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{}, hclsort.SortOptions{LocalsDepth: 1})
 
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
@@ -585,7 +585,7 @@ locals {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{})
+	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{}, hclsort.SortOptions{LocalsDepth: 1})
 
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
@@ -626,7 +626,7 @@ locals {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{})
+	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{}, hclsort.SortOptions{LocalsDepth: 1})
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
 	if !strings.Contains(output, "locals {") {
@@ -640,7 +640,11 @@ func TestProcessAndSortBlocksEmptyFile(t *testing.T) {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{"variable": true})
+	sortedFile := hclsort.ProcessAndSortBlocks(
+		file,
+		map[string]bool{"variable": true},
+		hclsort.SortOptions{LocalsDepth: 1},
+	)
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
 	if strings.TrimSpace(output) != "" {
@@ -666,7 +670,7 @@ terraform {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{})
+	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{}, hclsort.SortOptions{LocalsDepth: 1})
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
 	if !strings.Contains(output, `backend "s3"`) {
@@ -736,7 +740,11 @@ variable "zulu_cpu" {
 		t.Fatalf("ParseHCLContent failed: %v", err)
 	}
 
-	sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{"variable": true})
+	sortedFile := hclsort.ProcessAndSortBlocks(
+		file,
+		map[string]bool{"variable": true},
+		hclsort.SortOptions{LocalsDepth: 1},
+	)
 	output := string(hclsort.FormatHCLBytes(sortedFile))
 
 	if diff := cmp.Diff(want, output); diff != "" {
@@ -779,12 +787,129 @@ func testsFromFixtures(t *testing.T, testNames []string) map[string]struct {
 
 	return tests
 }
+
+// fixtureOptions holds the options of fixtures that need other than the
+// defaults.
+func fixtureOptions(name string) hclsort.SortOptions {
+	switch name {
+	case "nested_locals":
+		return hclsort.SortOptions{LocalsDepth: 2}
+	case "block_attributes":
+		return hclsort.SortOptions{LocalsDepth: 1, AttributeBlocks: map[string]bool{"resource": true}}
+	}
+	return hclsort.SortOptions{LocalsDepth: 1}
+}
+
+func sortString(t *testing.T, input string, opts hclsort.SortOptions) string {
+	t.Helper()
+	file, err := hclsort.ParseHCLContent([]byte(input), "test.tf")
+	if err != nil {
+		t.Fatalf("ParseHCLContent failed: %v", err)
+	}
+	return string(hclsort.FormatHCLBytes(hclsort.ProcessAndSortBlocks(file, map[string]bool{}, opts)))
+}
+
+func TestSortLocalsNested(t *testing.T) {
+	t.Parallel()
+
+	const input = `locals {
+  # lead comment
+  teams = {
+    payments = { # second team
+      owner       = "example"
+      cost_center = "cc-2"
+    }
+    analytics = { # first team
+      owner = "example"
+      cost_center = {
+        z = 1
+        a = 2
+      }
+    }
+  }
+}
+`
+	tests := map[string]struct {
+		depth int
+		want  string
+	}{
+		"depth 1 leaves nested maps alone": {depth: 1, want: input},
+		"depth 2 sorts entry keys only": {depth: 2, want: `locals {
+  # lead comment
+  teams = {
+    analytics = { # first team
+      owner = "example"
+      cost_center = {
+        z = 1
+        a = 2
+      }
+    }
+    payments = { # second team
+      owner       = "example"
+      cost_center = "cc-2"
+    }
+  }
+}
+`},
+		"depth 3 keeps brace comments on their line": {depth: 3, want: `locals {
+  # lead comment
+  teams = {
+    analytics = { # first team
+      cost_center = {
+        z = 1
+        a = 2
+      }
+      owner = "example"
+    }
+    payments = { # second team
+      cost_center = "cc-2"
+      owner       = "example"
+    }
+  }
+}
+`},
+		"depth 0 sorts all levels": {depth: 0, want: `locals {
+  # lead comment
+  teams = {
+    analytics = { # first team
+      cost_center = {
+        a = 2
+        z = 1
+      }
+      owner = "example"
+    }
+    payments = { # second team
+      cost_center = "cc-2"
+      owner       = "example"
+    }
+  }
+}
+`},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := hclsort.SortOptions{LocalsDepth: tc.depth}
+			got := sortString(t, input, opts)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("unexpected output (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(got, sortString(t, got, opts)); diff != "" {
+				t.Errorf("second run changed the output (-first +second):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestProcessFixtures(t *testing.T) {
 	t.Parallel()
 
 	tests := testsFromFixtures(t, []string{
+		"block_attributes",
 		"block_comments",
 		"comments",
+		"nested_locals",
 		"unchanged",
 	})
 	for name, tc := range tests {
@@ -795,11 +920,14 @@ func TestProcessFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseHCLContent failed: %v", err)
 			}
-			sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{})
+			sortedFile := hclsort.ProcessAndSortBlocks(file, map[string]bool{}, fixtureOptions(name))
 			got := string(hclsort.FormatHCLBytes(sortedFile))
 
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("expected output to match expected output, but got:\n%s", diff)
+			}
+			if diff := cmp.Diff(got, sortString(t, got, fixtureOptions(name))); diff != "" {
+				t.Errorf("second run changed the output (-first +second):\n%s", diff)
 			}
 		})
 	}

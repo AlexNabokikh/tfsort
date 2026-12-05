@@ -1,8 +1,9 @@
 package hclsort
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -102,9 +103,7 @@ func splitLeadComment(toks hclwrite.Tokens) (hclwrite.Tokens, hclwrite.Tokens) {
 // can't drift blank-line formatting. A gap with a comment is kept, with
 // runs of blank lines capped at one.
 //
-// items' tokens must come from body (e.g. via Body.Attributes() or
-// Body.Blocks()): they're matched by *Token identity against
-// body.BuildTokens.
+// Item tokens must be slices of full's tokens, matched by *Token identity.
 func rewriteBodyPreservingGaps(
 	body *hclwrite.Body,
 	items []sortItem,
@@ -114,17 +113,33 @@ func rewriteBodyPreservingGaps(
 	if len(items) == 0 {
 		return
 	}
+	full := body.BuildTokens(nil)
+	rewritten := rewriteTokensPreservingGaps(full, items, leading, between, trailing, ownCommentIsBoundary)
+	body.Clear()
+	body.AppendUnstructuredTokens(rewritten)
+}
 
-	g := computeItemGaps(body, items, trailing, ownCommentIsBoundary)
+func rewriteTokensPreservingGaps(
+	full hclwrite.Tokens,
+	items []sortItem,
+	leading, between, trailing hclwrite.Tokens,
+	ownCommentIsBoundary bool,
+) hclwrite.Tokens {
+	if len(items) == 0 {
+		return full
+	}
+
+	g := computeItemGaps(full, items, trailing, ownCommentIsBoundary)
 	finals := partitionIntoSections(g)
 
-	body.Clear()
+	var rewritten hclwrite.Tokens
 	for si, fs := range finals {
-		emitSection(body, items, g, fs, si, leading, between)
+		rewritten = emitSection(rewritten, items, g, fs, si, leading, between)
 	}
 	if len(g.trailingGap) > 0 {
-		body.AppendUnstructuredTokens(g.trailingGap)
+		rewritten = append(rewritten, g.trailingGap...)
 	}
+	return rewritten
 }
 
 // itemGaps holds each item's source-order position and the raw gap
@@ -150,7 +165,7 @@ func (g *itemGaps) personalGap(i int) hclwrite.Tokens {
 // first token, so an item's own comment is never folded into the gap
 // before it.
 func computeItemGaps(
-	body *hclwrite.Body,
+	full hclwrite.Tokens,
 	items []sortItem,
 	trailing hclwrite.Tokens,
 	ownCommentIsBoundary bool,
@@ -171,7 +186,6 @@ func computeItemGaps(
 		}
 	}
 
-	full := body.BuildTokens(nil)
 	pos := make(map[*hclwrite.Token]int, len(full))
 	for i, t := range full {
 		pos[t] = i
@@ -181,8 +195,8 @@ func computeItemGaps(
 	for i := range g.sourceOrder {
 		g.sourceOrder[i] = i
 	}
-	sort.Slice(g.sourceOrder, func(a, b int) bool {
-		return pos[firstTok[g.sourceOrder[a]]] < pos[firstTok[g.sourceOrder[b]]]
+	slices.SortFunc(g.sourceOrder, func(a, b int) int {
+		return cmp.Compare(pos[firstTok[a]], pos[firstTok[b]])
 	})
 
 	cursor := 0
@@ -240,21 +254,21 @@ func partitionIntoSections(g *itemGaps) []finalSection {
 	return finals
 }
 
-// emitSection sorts fs's items by key and writes them to body with
-// their gaps. si == 0 uses the body's true leading gap instead of
-// fs.items[0]'s own, since only the first section is body-anchored.
+// emitSection sorts fs's items by key and appends them with their gaps.
+// si == 0 uses the token list's true leading gap instead of fs.items[0]'s
+// own, since only the first section is anchored to it.
 func emitSection(
-	body *hclwrite.Body,
+	out hclwrite.Tokens,
 	items []sortItem,
 	g *itemGaps,
 	fs finalSection,
 	si int,
 	leading, between hclwrite.Tokens,
-) {
+) hclwrite.Tokens {
 	section := fs.items
 	target := append([]int(nil), section...)
-	sort.Slice(target, func(a, b int) bool {
-		return items[target[a]].key < items[target[b]].key
+	slices.SortFunc(target, func(a, b int) int {
+		return cmp.Compare(items[a].key, items[b].key)
 	})
 
 	trueLeading := g.rawPre[section[0]]
@@ -281,9 +295,9 @@ func emitSection(
 	sectionLeadingGap := normalizeGap(banner, leading)
 
 	if len(sectionLeadingGap) > 0 {
-		body.AppendUnstructuredTokens(sectionLeadingGap)
+		out = append(out, sectionLeadingGap...)
 	}
-	body.AppendUnstructuredTokens(g.selfToks[target[0]])
+	out = append(out, g.selfToks[target[0]]...)
 	for k := 1; k < len(target); k++ {
 		idx := target[k]
 		var gapContent hclwrite.Tokens
@@ -301,10 +315,11 @@ func emitSection(
 		}
 		pre := normalizeGap(gapContent, between)
 		if len(pre) > 0 {
-			body.AppendUnstructuredTokens(pre)
+			out = append(out, pre...)
 		}
-		body.AppendUnstructuredTokens(g.selfToks[idx])
+		out = append(out, g.selfToks[idx]...)
 	}
+	return out
 }
 
 // gapHasComment reports whether gap contains a comment token.
@@ -379,22 +394,320 @@ func sortRequiredProvidersInBlock(block *hclwrite.Block) {
 	}
 }
 
-// sortLocalsBlock sorts the top‐level assignments in a locals block.
-func sortLocalsBlock(block *hclwrite.Block) {
-	reorderBodyAttributes(block.Body())
+// sortLocalsBlock sorts the top‐level assignments in a locals block, and
+// the entries of the maps assigned there down to depth (1: none, 0: all).
+func sortLocalsBlock(block *hclwrite.Block, depth int) {
+	body := block.Body()
+	for name, attr := range body.Attributes() {
+		// depth-1 is -1 for "all levels", which never counts down to 0.
+		if sorted, changed := sortMapTokens(attr.Expr().BuildTokens(nil), depth-1); changed {
+			body.SetAttributeRaw(name, sorted)
+		}
+	}
+	reorderBodyAttributes(body)
+}
+
+// mapEntry is one `key = value` line group of a multi-line object
+// expression; the indices point into the tokens between its braces.
+type mapEntry struct {
+	key              string
+	start, end       int // end is past the terminating newline
+	valStart, valEnd int // a nested `{ ... }` value; empty for anything else
+}
+
+// nestingDelta is how t changes the bracket/template nesting depth.
+func nestingDelta(t hclsyntax.TokenType) int {
+	switch t {
+	case hclsyntax.TokenOBrace, hclsyntax.TokenOBrack, hclsyntax.TokenOParen,
+		hclsyntax.TokenOQuote, hclsyntax.TokenOHeredoc,
+		hclsyntax.TokenTemplateInterp, hclsyntax.TokenTemplateControl:
+		return 1
+	case hclsyntax.TokenCBrace, hclsyntax.TokenCBrack, hclsyntax.TokenCParen,
+		hclsyntax.TokenCQuote, hclsyntax.TokenCHeredoc,
+		hclsyntax.TokenTemplateSeqEnd:
+		return -1
+	case hclsyntax.TokenStar, hclsyntax.TokenSlash, hclsyntax.TokenPlus,
+		hclsyntax.TokenMinus, hclsyntax.TokenPercent, hclsyntax.TokenEqual,
+		hclsyntax.TokenEqualOp, hclsyntax.TokenNotEqual, hclsyntax.TokenLessThan,
+		hclsyntax.TokenLessThanEq, hclsyntax.TokenGreaterThan,
+		hclsyntax.TokenGreaterThanEq, hclsyntax.TokenAnd, hclsyntax.TokenOr,
+		hclsyntax.TokenBang, hclsyntax.TokenDot, hclsyntax.TokenComma,
+		hclsyntax.TokenDoubleColon, hclsyntax.TokenEllipsis, hclsyntax.TokenFatArrow,
+		hclsyntax.TokenQuestion, hclsyntax.TokenColon, hclsyntax.TokenQuotedLit,
+		hclsyntax.TokenStringLit, hclsyntax.TokenNumberLit, hclsyntax.TokenIdent,
+		hclsyntax.TokenComment, hclsyntax.TokenNewline, hclsyntax.TokenEOF,
+		hclsyntax.TokenBitwiseAnd, hclsyntax.TokenBitwiseOr, hclsyntax.TokenBitwiseNot,
+		hclsyntax.TokenBitwiseXor, hclsyntax.TokenStarStar, hclsyntax.TokenApostrophe,
+		hclsyntax.TokenBacktick, hclsyntax.TokenSemicolon, hclsyntax.TokenTabs,
+		hclsyntax.TokenInvalid, hclsyntax.TokenBadUTF8, hclsyntax.TokenQuotedNewline,
+		hclsyntax.TokenNil:
+		return 0
+	}
+	return 0
+}
+
+// matchingClose returns the index of the token closing toks[0], or -1.
+func matchingClose(toks hclwrite.Tokens) int {
+	depth := 0
+	for i, t := range toks {
+		depth += nestingDelta(t.Type)
+		if depth == 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+// literalKey returns the sort key for an entry's key tokens: a plain
+// name or a quoted string without interpolation.
+func literalKey(toks hclwrite.Tokens) (string, bool) {
+	switch {
+	case len(toks) == 1 && toks[0].Type == hclsyntax.TokenIdent:
+		return string(toks[0].Bytes), true
+	case len(toks) == 2 && toks[0].Type == hclsyntax.TokenOQuote && toks[1].Type == hclsyntax.TokenCQuote:
+		return "", true
+	case len(toks) == 3 && toks[0].Type == hclsyntax.TokenOQuote &&
+		toks[1].Type == hclsyntax.TokenQuotedLit && toks[2].Type == hclsyntax.TokenCQuote:
+		return string(toks[1].Bytes), true
+	}
+	return "", false
+}
+
+// endsLine reports whether t terminates a source line.
+func endsLine(t *hclwrite.Token) bool {
+	return t.Type == hclsyntax.TokenNewline || (t.Type == hclsyntax.TokenComment && endsInNewline(t))
+}
+
+// parseMapEntry reads the entry starting at inner[start]. It fails for
+// anything that isn't one `literal key = value` per line, so that the
+// caller leaves such a map (a for expression, `(expr) = ...`) alone.
+func parseMapEntry(inner hclwrite.Tokens, start int) (mapEntry, bool) {
+	e := mapEntry{start: start}
+	sep, depth := -1, 0
+scan:
+	for i := start; i < len(inner); i++ {
+		t := inner[i]
+		depth += nestingDelta(t.Type)
+		if depth != 0 {
+			continue
+		}
+		switch {
+		case (t.Type == hclsyntax.TokenEqual || t.Type == hclsyntax.TokenColon) && sep < 0:
+			sep = i
+		case t.Type == hclsyntax.TokenComma && (i+1 == len(inner) || !endsLine(inner[i+1])):
+			return e, false // a second entry on the same line
+		case endsLine(t):
+			e.end = i + 1
+			break scan
+		}
+	}
+	if sep < 0 || e.end == 0 {
+		return e, false
+	}
+
+	var ok bool
+	if e.key, ok = literalKey(inner[start:sep]); !ok {
+		return e, false
+	}
+
+	e.valStart, e.valEnd = sep+1, sep+1
+	if inner[e.valStart].Type == hclsyntax.TokenOBrace {
+		closeIdx := e.valStart + matchingClose(inner[e.valStart:e.end])
+		nested := true
+		for _, t := range inner[closeIdx+1 : e.end] {
+			if t.Type != hclsyntax.TokenComma && t.Type != hclsyntax.TokenComment && t.Type != hclsyntax.TokenNewline {
+				nested = false // e.g. `{ ... }["x"]`
+			}
+		}
+		if nested {
+			e.valEnd = closeIdx + 1
+		}
+	}
+	return e, true
+}
+
+// splitMapEntries splits the tokens between a map's braces into entries.
+func splitMapEntries(inner hclwrite.Tokens) ([]mapEntry, bool) {
+	var entries []mapEntry
+	seen := make(map[string]bool)
+	for i := 0; i < len(inner); {
+		if t := inner[i].Type; t == hclsyntax.TokenNewline || t == hclsyntax.TokenComment {
+			i++
+			continue
+		}
+		e, ok := parseMapEntry(inner, i)
+		if !ok || seen[e.key] {
+			return nil, false
+		}
+		seen[e.key] = true
+		entries = append(entries, e)
+		i = e.end
+	}
+	return entries, len(entries) > 0
+}
+
+// sortMapTokens sorts the entries of the multi-line object expression
+// toks by key, then those of its entries' own map values, for levels
+// levels (negative: all of them). Comments follow the same section rule
+// as locals attributes. It reports false, returning toks as is, when
+// nothing moves or toks isn't a map that can be reordered safely.
+func sortMapTokens(toks hclwrite.Tokens, levels int) (hclwrite.Tokens, bool) {
+	last := len(toks) - 1
+	if levels == 0 || last < 2 || toks[0].Type != hclsyntax.TokenOBrace || matchingClose(toks) != last {
+		return toks, false
+	}
+
+	// A comment on the opening brace's line belongs to the brace, not to
+	// whichever entry ends up first.
+	start := 1
+	if toks[1].Type == hclsyntax.TokenComment {
+		start = 2
+	}
+	leading := noSeparator()
+	if !endsInNewline(toks[start-1]) {
+		if toks[start].Type != hclsyntax.TokenNewline {
+			return toks, false // single-line map
+		}
+		leading = oneNewline()
+	}
+
+	inner := toks[start:last]
+	entries, ok := splitMapEntries(inner)
+	if !ok {
+		return toks, false
+	}
+
+	// Rebuild inner with every nested map sorted first; items alias it.
+	full := make(hclwrite.Tokens, 0, len(inner))
+	items := make([]sortItem, len(entries))
+	changed := false
+	separated := 0 // entries set off from the previous one
+	cursor := 0
+	for i, e := range entries {
+		gap := inner[cursor:e.start]
+		if i > 0 && len(gap) > 0 {
+			separated++
+		}
+		full = append(full, gap...)
+		itemStart := len(full)
+		full = append(full, inner[e.start:e.valStart]...)
+		val, valChanged := sortMapTokens(inner[e.valStart:e.valEnd], max(levels-1, -1))
+		changed = changed || valChanged
+		full = append(full, val...)
+		full = append(full, inner[e.valEnd:e.end]...)
+		items[i] = sortItem{key: e.key, toks: full[itemStart:len(full):len(full)]}
+		cursor = e.end
+	}
+	full = append(full, inner[cursor:]...)
+
+	// Entries own their line end, so a non-empty gap is a blank line or
+	// a comment. Put blank lines between entries if most of the map does.
+	between := noSeparator()
+	if separated*2 > len(entries)-1 {
+		between = oneNewline()
+	}
+	sorted := rewriteTokensPreservingGaps(full, items, leading, between, noSeparator(), false)
+	if sameOrder(full, sorted) {
+		if !changed {
+			return toks, false
+		}
+		sorted = full // already in order: keep its spacing untouched
+	}
+
+	out := make(hclwrite.Tokens, 0, len(sorted)+start+1)
+	out = append(out, toks[:start]...)
+	out = append(out, sorted...)
+	return append(out, toks[last]), true
+}
+
+// sameOrder reports whether a and b hold the same tokens in the same
+// order, ignoring newlines.
+func sameOrder(a, b hclwrite.Tokens) bool {
+	strip := func(toks hclwrite.Tokens) hclwrite.Tokens {
+		return slices.DeleteFunc(slices.Clone(toks), func(t *hclwrite.Token) bool {
+			return t.Type == hclsyntax.TokenNewline
+		})
+	}
+	return slices.Equal(strip(a), strip(b))
+}
+
+// sortBlockAttributes sorts body's attributes by name, then those of its
+// nested blocks. A nested block keeps its position: attributes are only
+// sorted within the run between two of them, so none moves across one.
+func sortBlockAttributes(body *hclwrite.Body) {
+	blocks := body.Blocks()
+	for _, b := range blocks {
+		sortBlockAttributes(b.Body())
+	}
+	attrs := body.Attributes()
+	if len(attrs) <= 1 {
+		return
+	}
+
+	full := body.BuildTokens(nil)
+	pos := make(map[*hclwrite.Token]int, len(full))
+	for i, t := range full {
+		pos[t] = i
+	}
+
+	out := make(hclwrite.Tokens, 0, len(full))
+	cursor := 0
+	sortRun := func(end int) {
+		run := full[cursor:end]
+		first, last := len(run), 0
+		var items []sortItem
+		for name, attr := range attrs {
+			toks := attr.BuildTokens(nil)
+			if p := pos[toks[0]]; p >= cursor && p < end {
+				items = append(items, sortItem{key: name, toks: toks})
+				first = min(first, p-cursor)
+				last = max(last, p-cursor+len(toks))
+			}
+		}
+		if len(items) <= 1 {
+			out = append(out, run...)
+			return
+		}
+		// The run's own edges are passed as separators so the blank
+		// lines around a nested block survive. An attached comment
+		// describes its own attribute here, so it moves with it.
+		sorted := rewriteTokensPreservingGaps(run, items, run[:first], noSeparator(), run[last:], false)
+		if sameOrder(run, sorted) {
+			sorted = run // already in order: keep its spacing untouched
+		}
+		out = append(out, sorted...)
+	}
+	for _, b := range blocks {
+		toks := b.BuildTokens(nil)
+		start := pos[toks[0]]
+		sortRun(start)
+		out = append(out, toks...)
+		cursor = start + len(toks)
+	}
+	sortRun(len(full))
+
+	body.Clear()
+	body.AppendUnstructuredTokens(out)
 }
 
 // ProcessAndSortBlocks extracts sortable blocks (variables, outputs, locals, terraform) and sorts them.
 func ProcessAndSortBlocks(
 	file *hclwrite.File,
 	allowedBlocks map[string]bool,
+	opts SortOptions,
 ) *hclwrite.File {
 	for _, block := range file.Body().Blocks() {
 		switch block.Type() {
 		case "terraform":
 			sortRequiredProvidersInBlock(block)
 		case "locals":
-			sortLocalsBlock(block)
+			sortLocalsBlock(block, opts.LocalsDepth)
+		default:
+			// Not for the two above: Body.Attributes still lists the
+			// attributes of a body that was already rewritten.
+			if opts.AttributeBlocks[block.Type()] {
+				sortBlockAttributes(block.Body())
+			}
 		}
 	}
 
