@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,21 +19,6 @@ jobs:
         with:
           go-version: stable
           cache: true
-      - name: Install Mono
-        run: sudo apt-get update && sudo apt-get install -y mono-devel
-      - name: Install Chocolatey
-        run: |
-          # Chocolatey 1.x supports Mono on Linux.
-          mkdir -p "$RUNNER_TEMP/chocolatey" "$RUNNER_TEMP/bin"
-          curl --fail --location --silent --show-error \
-            "https://github.com/chocolatey/choco/releases/download/1.3.0/chocolatey.v1.3.0.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP/chocolatey"
-          cat > "$RUNNER_TEMP/bin/choco" <<'EOF'
-          #!/usr/bin/env bash
-          exec mono "${RUNNER_TEMP}/chocolatey/choco.exe" "$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/bin/choco"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
