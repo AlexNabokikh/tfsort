@@ -788,6 +788,99 @@ variable "zulu_cpu" {
 	}
 }
 
+func TestIngestorSortsDataBlocks(t *testing.T) {
+	t.Parallel()
+
+	const input = `# First section
+
+# Describes data z.a
+data "z" "a" {
+  z = 1
+  a = 2
+}
+
+variable "z" {}
+
+resource "fixed" "one" {}
+
+data "malformed" {}
+
+output "a" {}
+
+data "a" "z" {}
+
+# First declaration of data a.a
+data "a" "a" {}
+
+# Second declaration of data a.a
+data "a" "a" {}
+
+# Second section
+
+data "b" "z" {}
+
+data "a" "start" {}
+`
+	const want = `# First section
+
+# First declaration of data a.a
+data "a" "a" {}
+
+resource "fixed" "one" {}
+
+data "malformed" {}
+
+# Second declaration of data a.a
+data "a" "a" {}
+
+data "a" "z" {}
+
+# Describes data z.a
+data "z" "a" {
+  z = 1
+  a = 2
+}
+
+output "a" {}
+
+variable "z" {}
+
+# Second section
+
+data "a" "start" {}
+
+data "b" "z" {}
+`
+	for _, sortAttributes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sort attributes=%t", sortAttributes), func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "data.tf")
+			if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ingestor := hclsort.NewIngestor()
+			ingestor.Options.AttributeBlocks = map[string]bool{"data": sortAttributes}
+			expected := want
+			if sortAttributes {
+				expected = strings.Replace(want, "  z = 1\n  a = 2", "  a = 2\n  z = 1", 1)
+			}
+			for range 2 {
+				if err := ingestor.Parse(path, "", false, false); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(expected, string(got)); diff != "" {
+					t.Fatalf("unexpected output (-want +got):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
 func testsFromFixtures(t *testing.T, testNames []string) map[string]struct {
 	hclInput string
 	want     string
