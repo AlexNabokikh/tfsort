@@ -63,7 +63,10 @@ func WriteSortedContent(
 	outputBytes []byte,
 	isInputFromStdin bool,
 ) error {
-	finalBytes := append(bytes.TrimSpace(outputBytes), '\n')
+	finalBytes := bytes.TrimSpace(outputBytes)
+	if len(finalBytes) > 0 {
+		finalBytes = append(finalBytes, '\n')
+	}
 
 	switch {
 	case dryRun:
