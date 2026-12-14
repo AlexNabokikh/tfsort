@@ -161,6 +161,42 @@ func TestCheckFileExtension(t *testing.T) {
 	})
 }
 
+func TestWriteSortedContent(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty"},
+		{name: "whitespace only", input: "\n \t\r\n"},
+		{name: "comment only", input: "\n# keep this comment\n\n", want: "# keep this comment\n"},
+		{name: "nonempty", input: "locals {\n  value = true\n}\n\n", want: "locals {\n  value = true\n}\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "output.tf")
+			if err := os.WriteFile(path, []byte("previous output\n"), 0600); err != nil {
+				t.Fatalf("seed output file: %v", err)
+			}
+
+			content := []byte(tc.input)
+			for pass := range 2 {
+				if err := hclsort.WriteSortedContent(path, "", false, content, false); err != nil {
+					t.Fatalf("write pass %d: %v", pass+1, err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read pass %d: %v", pass+1, err)
+				}
+				if string(got) != tc.want {
+					t.Errorf("pass %d: output = %q, want %q", pass+1, got, tc.want)
+				}
+				content = got
+			}
+		})
+	}
+}
+
 //gocyclo:ignore
 func TestParse(t *testing.T) {
 	setupTestDir(t)
