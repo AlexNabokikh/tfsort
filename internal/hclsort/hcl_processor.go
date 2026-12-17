@@ -10,6 +10,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 )
 
+const dataBlockType = "data"
+
 // oneNewline is a single-newline separator. Returns a fresh token each
 // call: hclwrite.Format mutates spacing in place, and a shared token
 // would leak state across insertion points.
@@ -48,8 +50,9 @@ func ParseHCLContent(
 // sortItem is an attribute or block being reordered: key is the sort
 // key, toks is its own tokens (e.g. from Attribute.BuildTokens).
 type sortItem struct {
-	key  string
-	toks hclwrite.Tokens
+	key        string
+	toks       hclwrite.Tokens
+	dataLabels []string
 }
 
 // reorderBodyAttributes sorts body's attributes by name, preserving any
@@ -270,6 +273,7 @@ func emitSection(
 	slices.SortFunc(target, func(a, b int) int {
 		return cmp.Compare(items[a].key, items[b].key)
 	})
+	sortDataSlots(target, items)
 
 	trueLeading := g.rawPre[section[0]]
 	if si == 0 {
@@ -320,6 +324,29 @@ func emitSection(
 		out = append(out, g.selfToks[idx]...)
 	}
 	return out
+}
+
+// sortDataSlots reorders data blocks within their slots in the section.
+func sortDataSlots(target []int, items []sortItem) {
+	var data []int
+	for _, i := range target {
+		if items[i].dataLabels != nil {
+			data = append(data, i)
+		}
+	}
+	if len(data) <= 1 {
+		return
+	}
+	slices.SortStableFunc(data, func(a, b int) int {
+		return slices.Compare(items[a].dataLabels, items[b].dataLabels)
+	})
+	next := 0
+	for slot, i := range target {
+		if items[i].dataLabels != nil {
+			target[slot] = data[next]
+			next++
+		}
+	}
 }
 
 // gapHasComment reports whether gap contains a comment token.
@@ -690,7 +717,7 @@ func sortBlockAttributes(body *hclwrite.Body) {
 	body.AppendUnstructuredTokens(out)
 }
 
-// ProcessAndSortBlocks extracts sortable blocks (variables, outputs, locals, terraform) and sorts them.
+// ProcessAndSortBlocks sorts supported blocks and their configured attributes.
 func ProcessAndSortBlocks(
 	file *hclwrite.File,
 	allowedBlocks map[string]bool,
@@ -717,7 +744,7 @@ func ProcessAndSortBlocks(
 	// Keys encode the existing two-tier order: "\x00"/"\x01" prefix puts
 	// every non-sortable block before every sortable one, non-sortable
 	// blocks keep original order (zero-padded index), sortable blocks
-	// sort by label.
+	// sort by label. Data blocks use slots in the first tier.
 	//
 	// Lead comments stay attached here, unlike in reorderBodyAttributes:
 	// sections preserve source order, which would conflict with this
@@ -729,17 +756,22 @@ func ProcessAndSortBlocks(
 	items := make([]sortItem, 0, len(originalBlocks))
 	otherIdx := 0
 	for _, block := range originalBlocks {
-		if allowedBlocks[block.Type()] && len(block.Labels()) > 0 {
+		blockType, labels := block.Type(), block.Labels()
+		if blockType != dataBlockType && allowedBlocks[blockType] && len(labels) > 0 {
 			items = append(items, sortItem{
-				key:  "\x01" + block.Labels()[0],
+				key:  "\x01" + labels[0],
 				toks: block.BuildTokens(nil),
 			})
 			continue
 		}
-		items = append(items, sortItem{
+		item := sortItem{
 			key:  fmt.Sprintf("\x00%08d", otherIdx),
 			toks: block.BuildTokens(nil),
-		})
+		}
+		if blockType == dataBlockType && allowedBlocks[blockType] && len(labels) == 2 {
+			item.dataLabels = labels
+		}
+		items = append(items, item)
 		otherIdx++
 	}
 

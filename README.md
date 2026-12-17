@@ -38,6 +38,8 @@
 ## Key Features
 
 - **Alphabetical Sorting**: Sorts `variable`, `output`, `locals` and `terraform` blocks within your HCL files.
+  - Sorts `data` blocks by type, then by name, within their existing slots in each comment-delimited section.
+  - Keeps the attribute order inside `data` blocks by default. Use `--sort-attributes=data` to sort those attributes.
 - **Flexible Input/Output**:
   - Read from a specific file, directory or standard input (stdin).
   - Overwrite the input file, write to a new file, or print to standard output (stdout).

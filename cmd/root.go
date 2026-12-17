@@ -24,7 +24,7 @@ func Execute(version, commit, date string) {
 
 	rootCmd := &cobra.Command{
 		Use:   "tfsort [flags] [files...]",
-		Short: "A utility to sort Terraform variables and outputs.",
+		Short: "A utility to sort Terraform variables, outputs, and data blocks.",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {

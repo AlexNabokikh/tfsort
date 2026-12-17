@@ -15,8 +15,9 @@ func NewIngestor() *Ingestor {
 			"tofu": true,
 		},
 		AllowedBlocks: map[string]bool{
-			"variable": true,
-			"output":   true,
+			dataBlockType: true,
+			"variable":    true,
+			"output":      true,
 		},
 		Options: SortOptions{
 			LocalsDepth: 1,
