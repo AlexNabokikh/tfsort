@@ -717,6 +717,42 @@ func sortBlockAttributes(body *hclwrite.Body) {
 	body.AppendUnstructuredTokens(out)
 }
 
+// topLevelAttributeRuns returns the tokens of body's own attributes, keyed by
+// the index of the block they precede (len(blocks) for the ones at the end).
+// Attributes with no block between them are one run, so that the comments and
+// blank lines between them stay as they are.
+func topLevelAttributeRuns(body *hclwrite.Body) map[int]hclwrite.Tokens {
+	full := body.BuildTokens(nil)
+	pos := make(map[*hclwrite.Token]int, len(full))
+	for i, t := range full {
+		pos[t] = i
+	}
+
+	var blockStarts []int
+	for _, block := range body.Blocks() {
+		blockStarts = append(blockStarts, pos[block.BuildTokens(nil)[0]])
+	}
+
+	type span struct{ start, end int }
+	spans := make(map[int]span)
+	for _, attr := range body.Attributes() {
+		toks := attr.BuildTokens(nil)
+		start := pos[toks[0]]
+		next, _ := slices.BinarySearch(blockStarts, start)
+		run, found := spans[next]
+		if !found {
+			run = span{start: start}
+		}
+		spans[next] = span{start: min(run.start, start), end: max(run.end, start+len(toks))}
+	}
+
+	runs := make(map[int]hclwrite.Tokens, len(spans))
+	for next, run := range spans {
+		runs[next] = full[run.start:run.end:run.end]
+	}
+	return runs
+}
+
 // ProcessAndSortBlocks sorts supported blocks and their configured attributes.
 func ProcessAndSortBlocks(
 	file *hclwrite.File,
@@ -753,9 +789,21 @@ func ProcessAndSortBlocks(
 	// slot. A `/* */` banner is still caught, since hclwrite never
 	// attaches those; only a directly-touching `#`/`//` comment on a
 	// sortable block goes unrecognized here.
-	items := make([]sortItem, 0, len(originalBlocks))
+	//
+	// Top-level attributes (e.g. the inputs of a terragrunt.hcl) are not
+	// sorted: like non-sortable blocks they keep their original order.
+	attrRuns := topLevelAttributeRuns(body)
+	items := make([]sortItem, 0, len(originalBlocks)+len(attrRuns))
 	otherIdx := 0
-	for _, block := range originalBlocks {
+	for i := range len(originalBlocks) + 1 {
+		if run := attrRuns[i]; len(run) > 0 {
+			items = append(items, sortItem{key: fmt.Sprintf("\x00%08d", otherIdx), toks: run})
+			otherIdx++
+		}
+		if i == len(originalBlocks) {
+			break
+		}
+		block := originalBlocks[i]
 		blockType, labels := block.Type(), block.Labels()
 		if blockType != dataBlockType && allowedBlocks[blockType] && len(labels) > 0 {
 			items = append(items, sortItem{
