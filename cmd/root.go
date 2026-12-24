@@ -84,7 +84,7 @@ func Execute(version, commit, date string) {
 		"out",
 		"o",
 		"",
-		"path to the output file (cannot be used when path is used as an argument)",
+		"path to the output file (needs a single input file or stdin)",
 	)
 	rootCmd.PersistentFlags().BoolVarP(
 		&dryRun,
@@ -139,6 +139,12 @@ func processPaths(
 		return ingestor.Parse(paths[0], outputPath, dryRun, true)
 	}
 
+	if outputPath != "" {
+		if err := validateOutputInput(paths); err != nil {
+			return err
+		}
+	}
+
 	pathErrors := []error{}
 	for _, path := range paths {
 		stat, statErr := os.Stat(path)
@@ -175,6 +181,18 @@ func processPaths(
 		return fmt.Errorf("could not process all paths:\n%s", strings.Join(errStrings, "\n"))
 	}
 
+	return nil
+}
+
+// validateOutputInput checks that paths is a single file. With --out, several
+// files would overwrite each other's result and a directory is sorted in place.
+func validateOutputInput(paths []string) error {
+	if len(paths) > 1 {
+		return errors.New("--out needs a single input file, got several paths")
+	}
+	if stat, err := os.Stat(paths[0]); err == nil && stat.IsDir() {
+		return fmt.Errorf("--out needs a single input file, '%s' is a directory", paths[0])
+	}
 	return nil
 }
 
