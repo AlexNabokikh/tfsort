@@ -154,7 +154,7 @@ tfsort [flags] [files...]
   - Specifies the path to the output file.
   - If the input is a file and `-o` is not provided, the input file is overwritten.
   - If the input is stdin and `-o` is not provided, the output is sent to stdout.
-  - This flag **cannot** be used with `-r, --recursive`.
+  - This flag needs a single input file or stdin. It **cannot** be used with a directory or with several files.
 - `-d, --dry-run`:
   - Previews the changes by printing the sorted content to stdout.
   - No files will be modified when this flag is used.
