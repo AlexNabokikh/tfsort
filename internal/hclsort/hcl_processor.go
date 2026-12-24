@@ -63,16 +63,62 @@ func reorderBodyAttributes(body *hclwrite.Body) {
 		return
 	}
 
+	opening, full, ok := splitOpeningLine(body.BuildTokens(nil))
+	if !ok {
+		return // single-line block: at most one attribute, nothing to sort
+	}
+
 	items := make([]sortItem, 0, len(attrs))
 	for name, attr := range attrs {
-		items = append(items, sortItem{key: name, toks: attr.BuildTokens(nil)})
+		items = append(items, sortItem{key: name, toks: trimOpeningLine(attr.BuildTokens(nil), opening)})
 	}
 
 	// Attached comments can define sections here, unlike in
 	// ProcessAndSortBlocks: every attribute in a locals block is equally
 	// reorderable, so "# Database" above db_endpoint safely reads as a
 	// group label rather than a description of db_endpoint alone.
-	rewriteBodyPreservingGaps(body, items, oneNewline(), noSeparator(), noSeparator(), true)
+	sorted := rewriteTokensPreservingGaps(full, items, oneNewline(), noSeparator(), noSeparator(), true)
+	body.Clear()
+	body.AppendUnstructuredTokens(joinOpeningLine(opening, sorted))
+}
+
+// splitOpeningLine splits the comments on the line of a body's opening brace
+// (`locals { # note`) from the rest, which then starts with a newline. They
+// belong to the brace, but hclwrite attaches a `#` or `//` one to the item on
+// the next line. It reports false for a single-line block (`locals { a = 1 }`).
+func splitOpeningLine(full hclwrite.Tokens) (hclwrite.Tokens, hclwrite.Tokens, bool) {
+	for i, t := range full {
+		switch {
+		case t.Type == hclsyntax.TokenNewline:
+			return full[:i], full[i:], true
+		case t.Type != hclsyntax.TokenComment:
+			return nil, full, false
+		case endsInNewline(t):
+			return full[:i+1], append(oneNewline(), full[i+1:]...), true
+		}
+	}
+	return nil, full, false
+}
+
+// trimOpeningLine removes the comments in opening from the start of an
+// item's toks.
+func trimOpeningLine(toks, opening hclwrite.Tokens) hclwrite.Tokens {
+	for len(toks) > 0 && slices.Contains(opening, toks[0]) {
+		toks = toks[1:]
+	}
+	return toks
+}
+
+// joinOpeningLine is the reverse of splitOpeningLine. It also puts back the
+// newline after the brace if that moved away with the first item.
+func joinOpeningLine(opening, rest hclwrite.Tokens) hclwrite.Tokens {
+	if len(rest) == 0 || rest[0].Type != hclsyntax.TokenNewline {
+		rest = append(oneNewline(), rest...)
+	}
+	if len(opening) > 0 && endsInNewline(opening[len(opening)-1]) {
+		rest = rest[1:]
+	}
+	return append(slices.Clone(opening), rest...)
 }
 
 // splitLeadComment splits toks' directly attached lead comment (hclwrite
@@ -671,7 +717,10 @@ func sortBlockAttributes(body *hclwrite.Body) {
 		return
 	}
 
-	full := body.BuildTokens(nil)
+	opening, full, ok := splitOpeningLine(body.BuildTokens(nil))
+	if !ok {
+		return
+	}
 	pos := make(map[*hclwrite.Token]int, len(full))
 	for i, t := range full {
 		pos[t] = i
@@ -684,7 +733,7 @@ func sortBlockAttributes(body *hclwrite.Body) {
 		first, last := len(run), 0
 		var items []sortItem
 		for name, attr := range attrs {
-			toks := attr.BuildTokens(nil)
+			toks := trimOpeningLine(attr.BuildTokens(nil), opening)
 			if p := pos[toks[0]]; p >= cursor && p < end {
 				items = append(items, sortItem{key: name, toks: toks})
 				first = min(first, p-cursor)
@@ -705,7 +754,7 @@ func sortBlockAttributes(body *hclwrite.Body) {
 		out = append(out, sorted...)
 	}
 	for _, b := range blocks {
-		toks := b.BuildTokens(nil)
+		toks := trimOpeningLine(b.BuildTokens(nil), opening)
 		start := pos[toks[0]]
 		sortRun(start)
 		out = append(out, toks...)
@@ -714,7 +763,7 @@ func sortBlockAttributes(body *hclwrite.Body) {
 	sortRun(len(full))
 
 	body.Clear()
-	body.AppendUnstructuredTokens(out)
+	body.AppendUnstructuredTokens(joinOpeningLine(opening, out))
 }
 
 // topLevelAttributeRuns returns the tokens of body's own attributes, keyed by

@@ -938,6 +938,32 @@ func sortString(t *testing.T, input string, opts hclsort.SortOptions) string {
 	return string(hclsort.FormatHCLBytes(hclsort.ProcessAndSortBlocks(file, map[string]bool{}, opts)))
 }
 
+func TestProcessAndSortBlocksSingleLineBlock(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"locals":             "locals { region = \"eu-west-1\" }\n",
+		"locals with a map":  "locals { tags = {\n  b = 1\n  a = 2\n} }\n",
+		"required_providers": "terraform {\n  required_providers { aws = { source = \"hashicorp/aws\" } }\n}\n",
+	}
+	for name, src := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file, err := hclsort.ParseHCLContent([]byte(src), "test.tf")
+			if err != nil {
+				t.Fatalf("ParseHCLContent failed: %v", err)
+			}
+			ingestor := hclsort.NewIngestor()
+			got := string(hclsort.FormatHCLBytes(
+				hclsort.ProcessAndSortBlocks(file, ingestor.AllowedBlocks, ingestor.Options)))
+			if diff := cmp.Diff(src, got); diff != "" {
+				t.Errorf("unexpected output (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestSortLocalsNested(t *testing.T) {
 	t.Parallel()
 
@@ -1143,6 +1169,132 @@ output "c" {}
 			}
 			if diff := cmp.Diff(got, sortVariables(got)); diff != "" {
 				t.Errorf("second run changed the output (-first +second):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestProcessAndSortBlocksOpeningLine(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct{ src, want string }{
+		"resource": {
+			src: `resource "x" "y" { # tfsec:ignore:foo
+  name   = "a"
+  bucket = "b"
+
+  rule { // rule
+    to   = 1
+    from = 2
+  }
+}
+`,
+			want: `resource "x" "y" { # tfsec:ignore:foo
+  bucket = "b"
+  name   = "a"
+
+  rule { // rule
+    from = 2
+    to   = 1
+  }
+}
+`,
+		},
+		"resource with a nested block first": {
+			src: `resource "x" "y" { # note
+  rule {}
+  name   = "a"
+  bucket = "b"
+}
+`,
+			want: `resource "x" "y" { # note
+  rule {}
+  bucket = "b"
+  name   = "a"
+}
+`,
+		},
+		"resource with a block comment": {
+			src: `resource "x" "y" { /* note */
+  name = "a"
+
+  # about bucket
+
+  bucket = "b"
+}
+`,
+			want: `resource "x" "y" { /* note */
+  # about bucket
+
+  bucket = "b"
+  name   = "a"
+}
+`,
+		},
+		"locals": {
+			src: `locals { # note
+  name = "a"
+  # about bucket
+  bucket = "b"
+}
+`,
+			want: `locals { # note
+  # about bucket
+  bucket = "b"
+  name   = "a"
+}
+`,
+		},
+		"locals with a comment for each attribute": {
+			src: `locals {
+  # about name
+  name = "a"
+  # about bucket
+  bucket = "b"
+}
+`,
+			want: `locals {
+  # about bucket
+  bucket = "b"
+
+  # about name
+  name = "a"
+}
+`,
+		},
+		"required_providers": {
+			src: `terraform {
+  required_providers { # note
+    b = {}
+    # about a
+    a = {}
+  }
+}
+`,
+			want: `terraform {
+  required_providers { # note
+    # about a
+    a = {}
+    b = {}
+  }
+}
+`,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file, err := hclsort.ParseHCLContent([]byte(tc.src), "test.tf")
+			if err != nil {
+				t.Fatalf("ParseHCLContent failed: %v", err)
+			}
+			ingestor := hclsort.NewIngestor()
+			ingestor.Options.AttributeBlocks = map[string]bool{"resource": true}
+			got := string(hclsort.FormatHCLBytes(
+				hclsort.ProcessAndSortBlocks(file, ingestor.AllowedBlocks, ingestor.Options)))
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("unexpected output (-want +got):\n%s", diff)
 			}
 		})
 	}
