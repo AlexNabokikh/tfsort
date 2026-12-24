@@ -1061,3 +1061,89 @@ func TestProcessFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessAndSortBlocksKeepsTopLevelAttributes(t *testing.T) {
+	t.Parallel()
+
+	const terragrunt = `# Shared settings
+include "root" {
+  path = find_in_parent_folders()
+}
+
+skip            = false
+prevent_destroy = true
+
+locals {
+  region = "eu-west-1"
+  env    = "prod"
+}
+
+inputs = {
+  name = "app"
+  env  = local.env
+}
+`
+	const variables = `variable "b" {}
+first = 1
+
+variable "a" {}
+
+/* banner */
+second = 2
+output "c" {}
+third = 3
+`
+	tests := map[string]struct{ src, want string }{
+		"terragrunt file": {
+			src: terragrunt,
+			want: strings.Replace(terragrunt, `  region = "eu-west-1"
+  env    = "prod"
+`, `  env    = "prod"
+  region = "eu-west-1"
+`, 1),
+		},
+		"attributes between sorted blocks": {
+			src: variables,
+			// A comment starts a section, blocks are only sorted within it.
+			want: `first = 1
+
+variable "a" {}
+
+variable "b" {}
+
+/* banner */
+second = 2
+
+third = 3
+
+output "c" {}
+`,
+		},
+		"attributes only": {
+			src:  "b = 1\na = 2\n\n# last\nc = 3\n",
+			want: "b = 1\na = 2\n\n# last\nc = 3\n",
+		},
+	}
+	sortVariables := func(src string) string {
+		file, err := hclsort.ParseHCLContent([]byte(src), "test.hcl")
+		if err != nil {
+			t.Fatalf("ParseHCLContent failed: %v", err)
+		}
+		ingestor := hclsort.NewIngestor()
+		return string(hclsort.FormatHCLBytes(
+			hclsort.ProcessAndSortBlocks(file, ingestor.AllowedBlocks, ingestor.Options)))
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := sortVariables(tc.src)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("unexpected output (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(got, sortVariables(got)); diff != "" {
+				t.Errorf("second run changed the output (-first +second):\n%s", diff)
+			}
+		})
+	}
+}
